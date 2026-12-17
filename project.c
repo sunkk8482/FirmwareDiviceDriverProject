@@ -1,825 +1,206 @@
-#ifndef SRC_MAIN_H_
-#define SRC_MAIN_H_
-#endif
-
-#ifndef SRC_BSP_BSP_H_
-#define SRC_BSP_BSP_H_
-#include "def.h"
+癤�#include "def.h"
 #include "stm32f7xx_hal.h"
-static void SystemClock_Config(void);
-#endif
+#include <stdint.h>
 
-void hwInit(void);
-void MyApp();
+/* All LED and segment outputs are active low. */
+typedef struct {
+    GPIO_TypeDef *port;
+    uint16_t pin;
+} Pin;
 
-static void SystemClock_Config(void)
+static const Pin board_leds[] = {
+    {GPIOG, GPIO_PIN_12}, {GPIOE, GPIO_PIN_5},
+    {GPIOE, GPIO_PIN_4}, {GPIOG, GPIO_PIN_10}
+};
+/* The external logic receives a three-bit phase number. */
+static const Pin phase_pins[] = {
+    {GPIOG, GPIO_PIN_6}, {GPIOC, GPIO_PIN_6}, {GPIOC, GPIO_PIN_7}
+};
+static const Pin segments[] = {
+    {GPIOB, GPIO_PIN_8}, {GPIOB, GPIO_PIN_7}, {GPIOC, GPIO_PIN_1},
+    {GPIOC, GPIO_PIN_2}, {GPIOG, GPIO_PIN_7}, {GPIOB, GPIO_PIN_9},
+    {GPIOA, GPIO_PIN_3}
+};
+static const Pin pedestrian[] = {
+    {GPIOA, GPIO_PIN_2}, {GPIOA, GPIO_PIN_8}
+};
+static const uint8_t digit_segments[] = {
+    0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07
+};
+
+enum { PHASE_COUNT = 8, SHORT_PHASE = 2, LONG_PHASE = 7 };
+
+static void system_clock_config(void)
 {
-	RCC_ClkInitTypeDef RCC_ClkInitStruct;
-	RCC_OscInitTypeDef RCC_OscInitStruct;
+    RCC_OscInitTypeDef oscillator = {0};
+    RCC_ClkInitTypeDef clock = {0};
 
-	/* Enable HSE Oscillator and activate PLL with HSE as source */
-	RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
-	RCC_OscInitStruct.HSEState = RCC_HSE_ON;
-	RCC_OscInitStruct.HSIState = RCC_HSI_OFF;
-	RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
-	RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-	RCC_OscInitStruct.PLL.PLLM = 25;
-	RCC_OscInitStruct.PLL.PLLN = 432;
-	RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
-	RCC_OscInitStruct.PLL.PLLQ = 9;
-	if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
-	{
-		//Error_Handler();
-	}
+    oscillator.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+    oscillator.HSEState = RCC_HSE_ON;
+    oscillator.HSIState = RCC_HSI_OFF;
+    oscillator.PLL.PLLState = RCC_PLL_ON;
+    oscillator.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+    oscillator.PLL.PLLM = 25;
+    oscillator.PLL.PLLN = 432;
+    oscillator.PLL.PLLP = RCC_PLLP_DIV2;
+    oscillator.PLL.PLLQ = 9;
+    if (HAL_RCC_OscConfig(&oscillator) != HAL_OK ||
+        HAL_PWREx_EnableOverDrive() != HAL_OK) {
+        while (1) { }
+    }
 
-	/* activate the OverDrive to reach the 216 Mhz Frequency */
-	if (HAL_PWREx_EnableOverDrive() != HAL_OK)
-	{
-		//Error_Handler();
-	}
+    clock.ClockType = RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_HCLK |
+                      RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+    clock.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+    clock.AHBCLKDivider = RCC_SYSCLK_DIV1;
+    clock.APB1CLKDivider = RCC_HCLK_DIV4;
+    clock.APB2CLKDivider = RCC_HCLK_DIV2;
+    if (HAL_RCC_ClockConfig(&clock, FLASH_LATENCY_7) != HAL_OK) {
+        while (1) { }
+    }
+}
 
-	/* Select PLL as system clock source and configure the HCLK, PCLK1 and PCLK2
-	   clocks dividers */
-	RCC_ClkInitStruct.ClockType = (RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2);
-	RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
-	RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-	RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
-	RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
-	if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_7) != HAL_OK)
-	{
-		//Error_Handler();
-	}
+static void write_pin(Pin pin, int high)
+{
+    /* BSRR is write-only: never use read-modify-write on it. */
+    pin.port->BSRR = high ? pin.pin : (uint32_t)pin.pin << 16;
+}
+
+static void configure_output(Pin pin)
+{
+    GPIO_InitTypeDef config = {0};
+    config.Pin = pin.pin;
+    config.Mode = GPIO_MODE_OUTPUT_PP;
+    config.Pull = GPIO_PULLUP;
+    config.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+    HAL_GPIO_Init(pin.port, &config);
+}
+
+static void configure_input(GPIO_TypeDef *port, uint16_t pin)
+{
+    GPIO_InitTypeDef config = {0};
+    config.Pin = pin;
+    config.Mode = GPIO_MODE_INPUT;
+    config.Pull = GPIO_NOPULL;
+    HAL_GPIO_Init(port, &config);
+}
+
+static void init_gpio(void)
+{
+    unsigned int i;
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+    __HAL_RCC_GPIOE_CLK_ENABLE();
+    __HAL_RCC_GPIOG_CLK_ENABLE();
+
+    for (i = 0; i < 4; ++i) {
+        write_pin(board_leds[i], 1);
+        configure_output(board_leds[i]);
+    }
+    for (i = 0; i < 3; ++i) {
+        write_pin(phase_pins[i], 0);
+        configure_output(phase_pins[i]);
+    }
+    for (i = 0; i < 7; ++i) {
+        write_pin(segments[i], 1);
+        configure_output(segments[i]);
+    }
+    for (i = 0; i < 2; ++i) {
+        write_pin(pedestrian[i], 0);
+        configure_output(pedestrian[i]);
+    }
+    configure_input(GPIOB, GPIO_PIN_4);  /* external skip switch */
+    configure_input(GPIOG, GPIO_PIN_3);  /* board SW1 */
+    configure_input(GPIOC, GPIO_PIN_12); /* second board button */
+}
+
+static void show_count(unsigned int count)
+{
+    unsigned int i;
+    for (i = 0; i < 4; ++i)
+        write_pin(board_leds[i], (count & (1U << i)) == 0);
+}
+
+static void show_phase(unsigned int phase)
+{
+    unsigned int i;
+    unsigned int code = phase - 1;
+    for (i = 0; i < 3; ++i)
+        write_pin(phase_pins[i], (code & (1U << i)) != 0);
+}
+
+static void show_digit(int digit)
+{
+    unsigned int i;
+    uint8_t pattern = (digit >= 0 && digit < 8) ? digit_segments[digit] : 0;
+    for (i = 0; i < 7; ++i)
+        write_pin(segments[i], (pattern & (1U << i)) == 0);
+}
+
+static int pin_is_high(GPIO_TypeDef *port, uint16_t pin)
+{
+    return HAL_GPIO_ReadPin(port, pin) == GPIO_PIN_SET;
+}
+
+/* Keep the original loop-based timing until it can be calibrated on hardware. */
+static void run_phase(unsigned int phase, unsigned int *count)
+{
+    int32_t remaining = (int32_t)((phase % 2 ? LONG_PHASE : SHORT_PHASE) *
+                                  (phase == 1 ? 1000000 : 1200000));
+    int timer = 7;
+    int skip_pressed = 0;
+    int reset_pressed = 0;
+    int pedestrian_on = 1;
+
+    write_pin(pedestrian[0], 0);
+    write_pin(pedestrian[1], 0);
+    show_phase(phase);
+    show_digit(phase == 1 ? timer : -1);
+
+    while (remaining-- > 0) {
+        int skip = pin_is_high(GPIOB, GPIO_PIN_4);
+        int reset = pin_is_high(GPIOG, GPIO_PIN_3);
+        int other = pin_is_high(GPIOC, GPIO_PIN_12);
+
+        if (phase == 1 && remaining % 1000000 == 0) {
+            --timer;
+            show_digit(timer);
+        }
+        if (((phase == 5 && remaining < 2400000) ||
+             (phase == 1 && remaining < 2000000)) &&
+            remaining % 200000 == 0) {
+            pedestrian_on = !pedestrian_on;
+            write_pin(pedestrian[phase == 1 ? 1 : 0], !pedestrian_on);
+        }
+        if (skip_pressed && !skip)
+            break;
+        skip_pressed = skip;
+        if (reset_pressed && !reset && !other) {
+            *count = 0;
+            show_count(*count);
+        }
+        reset_pressed = reset && !other;
+    }
 }
 
 int main(void)
 {
-	hwInit();
-	MyApp();
+    unsigned int phase = 1;
+    unsigned int count = 0;
+
+    SCB_EnableICache();
+    SCB_EnableDCache();
+    HAL_Init();
+    system_clock_config();
+    init_gpio();
+
+    for (;;) {
+        show_count(count);
+        run_phase(phase, &count);
+        if (++phase > PHASE_COUNT) {
+            phase = 1;
+            ++count;
+        }
+    }
 }
-
-void hwInit(void)
-{
-	SCB_EnableICache();
-	SCB_EnableDCache();
-	HAL_Init();
-	SystemClock_Config();
-}
-
-void MyDelay(unsigned int n) {
-	volatile unsigned int delay;
-
-	for (delay = 0; delay <= n * 3600000; delay++);
-}
-
-int CheckClockStatus(int GPIOPort)
-{
-	if (GPIOPort == 1 || GPIOPort == 4)
-	{
-		volatile unsigned int count = *(volatile unsigned int*)(0x40023830U);
-		if ((count &= 0x00000040U) == 0x00000040U)
-		{
-			return 1;
-		}
-		else
-		{
-			return 0;
-		}
-
-	}
-	else if (GPIOPort == 2 || GPIOPort == 3)
-	{
-		volatile unsigned int count = *(volatile unsigned int*)(0x40023830U);
-		if ((count &= 0x00000010U) == 0x00000010U)
-		{
-			return 1;
-		}
-		else
-		{
-			return 0;
-		}
-	}
-	return 0;
-}
-
-void ClockEnable(int a)
-{
-	if (a == 1 || a == 4)
-	{
-		*(volatile unsigned int*)(0x40023830U) |= 0x00000040U;
-	}
-	else if (a == 2 || a == 3)
-	{
-		*(volatile unsigned int*)(0x40023830U) |= 0x00000010U;
-	}
-}
-
-void TurnOnOneLED(unsigned char No)
-{
-
-	if (No == 1)
-	{
-		if (!CheckClockStatus(1)) ClockEnable(1);
-		*(volatile unsigned int*)(0x40021800U) |= 0x01000000U;
-		*(volatile unsigned int*)(0x40021808U) |= 0x03000000U;
-		*(volatile unsigned int*)(0x4002180CU) |= 0X01000000U;
-		*(volatile unsigned int*)(0x40021818U) |= 0X10000000U;
-		*(volatile unsigned int*)(0x40021818U) &= ~(0X00001000U);
-	}
-	else if (No == 2)
-	{
-		if (!CheckClockStatus(2)) ClockEnable(2);
-		*(volatile unsigned int*)(0x40021000U) |= 0x00000400U;
-		*(volatile unsigned int*)(0x40021008U) |= 0x00000C00U;
-		*(volatile unsigned int*)(0x4002100CU) |= 0x00000400U;
-		*(volatile unsigned int*)(0x40021018U) |= 0X00200000U;
-		*(volatile unsigned int*)(0x40021018U) &= ~(0X00000020U);
-	}
-	else if (No == 3)
-	{
-		if (!CheckClockStatus(3)) ClockEnable(3);
-		*(volatile unsigned int*)(0x40021000U) |= 0x00000100U;
-		*(volatile unsigned int*)(0x40021008U) |= 0x00000300U;
-		*(volatile unsigned int*)(0x4002100CU) |= 0x00000100U;
-		*(volatile unsigned int*)(0x40021018U) |= 0X00100000U;
-		*(volatile unsigned int*)(0x40021018U) &= ~(0X00000010U);
-	}
-	else if (No == 4 || No == 0)
-	{
-		if (!CheckClockStatus(4)) ClockEnable(4);
-		*(volatile unsigned int*)(0x40021800U) |= 0x00100000U;
-		*(volatile unsigned int*)(0x40021808U) |= 0x00300000U;
-		*(volatile unsigned int*)(0x4002180CU) |= 0X00100000U;
-		*(volatile unsigned int*)(0x40021818U) |= 0X04000000U;
-		*(volatile unsigned int*)(0x40021818U) &= ~(0X00000400U);
-
-	}
-	else
-	{
-		return;
-	}
-}
-
-void TurnOffOneLED(unsigned char No)
-{
-
-	if (No == 1)
-	{
-		*(volatile unsigned int*)(0x40021800U) |= 0x01000000U;
-		*(volatile unsigned int*)(0x40021808U) |= 0x03000000U;
-		*(volatile unsigned int*)(0x4002180CU) |= 0X01000000U;
-		*(volatile unsigned int*)(0x40021818U) |= 0X00001000U;
-		*(volatile unsigned int*)(0x40021818U) &= ~(0X10000000U);
-	}
-	else if (No == 2)
-	{
-		*(volatile unsigned int*)(0x40021000U) |= 0x00000400U;
-		*(volatile unsigned int*)(0x40021008U) |= 0x00000C00U;
-		*(volatile unsigned int*)(0x4002100CU) |= 0x00000400U;
-		*(volatile unsigned int*)(0x40021018U) |= 0X00000020U;
-		*(volatile unsigned int*)(0x40021018U) &= ~(0X00200000U);
-
-	}
-	else if (No == 3)
-	{
-		*(volatile unsigned int*)(0x40021000U) |= 0x00000100U;
-		*(volatile unsigned int*)(0x40021008U) |= 0x00000300U;
-		*(volatile unsigned int*)(0x4002100CU) |= 0x00000100U;
-		*(volatile unsigned int*)(0x40021018U) |= 0X00000010U;
-		*(volatile unsigned int*)(0x40021018U) &= ~(0X00100000U);
-	}
-	else if (No == 4 || No == 0)
-	{
-		*(volatile unsigned int*)(0x40021800U) |= 0x00100000U;
-		*(volatile unsigned int*)(0x40021808U) |= 0x00300000U;
-		*(volatile unsigned int*)(0x4002180CU) |= 0X00100000U;
-		*(volatile unsigned int*)(0x40021818U) |= 0X00000400U;
-		*(volatile unsigned int*)(0x40021818U) &= ~(0X00400000U);
-	}
-	else
-	{
-		return;
-	}
-}
-
-int buttoncheck()
-{
-
-	if ((*(volatile unsigned int*)(0x40021810U) & 0x00000008) && (*(volatile unsigned int*)(0x40020810U) & 0x00001000))
-	{
-		return 3;
-	}
-	if ((*(volatile unsigned int*)(0x40021810U) & 0x00000008))
-	{
-		return 1;
-	}
-	if ((*(volatile unsigned int*)(0x40020810U) & 0x00001000))
-	{
-		return 2;
-	}
-
-	return 0;
-
-
-}
-
-void TurnOnOneLEDa(int no)
-{
-	if (no == 1)
-	{
-		*(volatile unsigned int*)(0x40021800U) |= 0x00004000U;
-		*(volatile unsigned int*)(0x40021808U) |= 0x0000C000U;
-		*(volatile unsigned int*)(0x4002180CU) |= 0X00004000U;
-		*(volatile unsigned int*)(0x40021818U) |= 0X00800000U;
-	}
-	else if (no == 2)
-	{
-		*(volatile unsigned int*)(0x40021800U) |= 0x00001000U;
-		*(volatile unsigned int*)(0x40021808U) |= 0x00003000U;
-		*(volatile unsigned int*)(0x4002180CU) |= 0X00001000U;
-		*(volatile unsigned int*)(0x40021818U) |= 0X00400000U;
-	}
-	else if (no == 3)
-	{
-		*(volatile unsigned int*)(0x40020800U) |= 0x00004000U;
-		*(volatile unsigned int*)(0x40020808U) |= 0x0000C000U;
-		*(volatile unsigned int*)(0x4002080CU) |= 0X00004000U;
-		*(volatile unsigned int*)(0x40020818U) |= 0X00800000U;
-	}
-	else if (no == 4)
-	{
-		*(volatile unsigned int*)(0x40020800U) |= 0x00001000U;
-		*(volatile unsigned int*)(0x40020808U) |= 0x00003000U;
-		*(volatile unsigned int*)(0x4002080CU) |= 0X00001000U;
-		*(volatile unsigned int*)(0x40020818U) |= 0X00400000U;
-	}
-}
-
-void TurnOffOneLEDa(int no)
-{
-	if (no == 1)
-	{
-		*(volatile unsigned int*)(0x40021800U) |= 0x00004000U;
-		*(volatile unsigned int*)(0x40021808U) |= 0x0000C000U;
-		*(volatile unsigned int*)(0x4002180CU) |= 0X00004000U;
-		*(volatile unsigned int*)(0x40021818U) |= 0X00000080U;
-	}
-	else if (no == 2)
-	{
-		*(volatile unsigned int*)(0x40021800U) |= 0x00001000U;
-		*(volatile unsigned int*)(0x40021808U) |= 0x00003000U;
-		*(volatile unsigned int*)(0x4002180CU) |= 0X00001000U;
-		*(volatile unsigned int*)(0x40021818U) |= 0X00000040U;
-	}
-	else if (no == 3)
-	{
-		*(volatile unsigned int*)(0x40020800U) |= 0x00004000U;
-		*(volatile unsigned int*)(0x40020808U) |= 0x0000C000U;
-		*(volatile unsigned int*)(0x4002080CU) |= 0X00004000U;
-		*(volatile unsigned int*)(0x40020818U) |= 0X00000080U;
-	}
-	else if (no == 4)
-	{
-		*(volatile unsigned int*)(0x40020800U) |= 0x00001000U;
-		*(volatile unsigned int*)(0x40020808U) |= 0x00003000U;
-		*(volatile unsigned int*)(0x4002080CU) |= 0X00001000U;
-		*(volatile unsigned int*)(0x40020818U) |= 0X00000040U;
-	}
-}
-
-void settingsegment()
-{
-	*(volatile unsigned int*)(0x40020400U) |= 0x00010000U;
-	*(volatile unsigned int*)(0x40020408U) |= 0x00030000U;
-	*(volatile unsigned int*)(0x4002040CU) |= 0X00010000U;
-
-	*(volatile unsigned int*)(0x40020400U) |= 0x00004000U;
-	*(volatile unsigned int*)(0x40020408U) |= 0x0000C000U;
-	*(volatile unsigned int*)(0x4002040CU) |= 0X00004000U;
-
-	*(volatile unsigned int*)(0x40020800U) |= 0x00000004U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x0000000CU;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00000004U;
-
-	*(volatile unsigned int*)(0x40020400U) |= 0x80000000U;
-	*(volatile unsigned int*)(0x40020408U) |= 0xC0000000U;
-	*(volatile unsigned int*)(0x4002040CU) |= 0X80000000U;
-
-
-	*(volatile unsigned int*)(0x40021800U) |= 0x00004000U;
-	*(volatile unsigned int*)(0x40021808U) |= 0x0000C000U;
-	*(volatile unsigned int*)(0x4002180CU) |= 0X00004000U;
-
-	*(volatile unsigned int*)(0x40020400U) |= 0x00040000U;
-	*(volatile unsigned int*)(0x40020408U) |= 0x000C0000U;
-	*(volatile unsigned int*)(0x4002040CU) |= 0X00040000U;
-
-	*(volatile unsigned int*)(0x40020000U) |= 0x00000040U;
-	*(volatile unsigned int*)(0x40020008U) |= 0x000000C0U;
-	*(volatile unsigned int*)(0x4002000CU) |= 0X00000040U;
-}
-
-void setsegA()
-{
-	*(volatile unsigned int*)(0x40020418U) |= 0X01000000U;
-}
-void setsegB()
-{
-
-	*(volatile unsigned int*)(0x40020418U) |= 0X00800000U;
-}
-void setsegC()
-{
-
-	*(volatile unsigned int*)(0x40020818U) |= 0X00020000U;
-}
-void setsegD()
-{
-
-	*(volatile unsigned int*)(0x40020818U) |= 0X00040000U;
-
-}
-void setsegE()
-{
-
-			*(volatile unsigned int*)(0x40021818U) |= 0X00800000U;
-}
-void setsegF()
-{
-
-			*(volatile unsigned int*)(0x40020418U) |= 0X02000000U;
-}
-void setsegG()
-{
-
-			*(volatile unsigned int*)(0x40020018U) |= 0X00080000U;
-}
-
-void resetseg()
-{
-	*(volatile unsigned int*)(0x40020418U) |= 0X00000100U;
-	*(volatile unsigned int*)(0x40020418U) |= 0X00000080U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00000002U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00000004U;
-
-	*(volatile unsigned int*)(0x40021818U) |= 0X00000080U;
-	*(volatile unsigned int*)(0x40020418U) |= 0X00000200U;
-	*(volatile unsigned int*)(0x40020018U) |= 0X00000008U;
-}
-
-
-void setseg(int num)
-{
-	switch(num){
-		case 0:
-			setsegA();
-			setsegB();
-			setsegC();
-			setsegD();
-			setsegE();
-			setsegF();
-			break;
-		case 1:
-			setsegB();
-			setsegC();
-			break;
-		case 2:
-			setsegA();
-			setsegB();
-			setsegD();
-			setsegE();
-			setsegG();
-			break;
-		case 3:
-			setsegA();
-			setsegB();
-			setsegC();
-			setsegD();
-			setsegG();
-			break;
-		case 4:
-			setsegB();
-			setsegC();
-			setsegF();
-			setsegG();
-			break;
-		case 5:
-			setsegA();
-			setsegC();
-			setsegF();
-			setsegD();
-			setsegG();
-			break;
-		case 6:
-			setsegA();
-			setsegC();
-			setsegD();
-			setsegE();
-			setsegF();
-			setsegG();
-			break;
-		default:
-			setsegA();
-			setsegB();
-			setsegC();
-
-
-
-
-	}
-
-}
-
-void state1(){
-	*(volatile unsigned int*)(0x40020800U) |= 0x00004000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x0000C000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00004000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00800000U;
-
-	*(volatile unsigned int*)(0x40020800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00400000U;
-
-	*(volatile unsigned int*)(0x40021800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40021808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002180CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40021818U) |= 0X00400000U;
-}// 000
-void state2(){
-	*(volatile unsigned int*)(0x40020800U) |= 0x00004000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x0000C000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00004000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00800000U;
-
-	*(volatile unsigned int*)(0x40020800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00400000U;
-
-	*(volatile unsigned int*)(0x40021800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40021808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002180CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40021818U) |= 0X00000040U;
-}//001
-void state3(){
-	*(volatile unsigned int*)(0x40020800U) |= 0x00004000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x0000C000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00004000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00800000U;
-
-	*(volatile unsigned int*)(0x40020800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00000040U;
-
-	*(volatile unsigned int*)(0x40021800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40021808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002180CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40021818U) |= 0X00400000U;
-}//010
-void state4(){
-	*(volatile unsigned int*)(0x40020800U) |= 0x00004000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x0000C000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00004000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00800000U;
-
-	*(volatile unsigned int*)(0x40020800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00000040U;
-
-	*(volatile unsigned int*)(0x40021800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40021808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002180CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40021818U) |= 0X00000040U;
-}//011
-void state5(){
-	*(volatile unsigned int*)(0x40020800U) |= 0x00004000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x0000C000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00004000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00000080U;
-
-	*(volatile unsigned int*)(0x40020800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00400000U;
-
-	*(volatile unsigned int*)(0x40021800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40021808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002180CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40021818U) |= 0X00400000U;
-}//100
-void state6(){
-	*(volatile unsigned int*)(0x40020800U) |= 0x00004000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x0000C000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00004000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00000080U;
-
-	*(volatile unsigned int*)(0x40020800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00400000U;
-
-	*(volatile unsigned int*)(0x40021800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40021808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002180CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40021818U) |= 0X00000040U;
-}//101
-void state7(){
-	*(volatile unsigned int*)(0x40020800U) |= 0x00004000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x0000C000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00004000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00000080U;
-
-	*(volatile unsigned int*)(0x40020800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00000040U;
-
-	*(volatile unsigned int*)(0x40021800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40021808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002180CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40021818U) |= 0X00400000U;
-}//110
-void state8(){
-	*(volatile unsigned int*)(0x40020800U) |= 0x00004000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x0000C000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00004000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00000080U;
-
-	*(volatile unsigned int*)(0x40020800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40020808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002080CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40020818U) |= 0X00000040U;
-
-	*(volatile unsigned int*)(0x40021800U) |= 0x00001000U;
-	*(volatile unsigned int*)(0x40021808U) |= 0x00003000U;
-	*(volatile unsigned int*)(0x4002180CU) |= 0X00001000U;
-	*(volatile unsigned int*)(0x40021818U) |= 0X00000040U;
-}//111
-
-void TurnOffAllLED() //내부 LED 초기화
-{
-	TurnOffOneLED(1);
-	TurnOffOneLED(2);
-	TurnOffOneLED(3);
-	TurnOffOneLED(4);
-
-}
-
-
-
-int state=1; //state
-
-int statelight=0; // 내부 LED의 카운트
-
-void stateled() // 내부 LED 켜기
-{
-	TurnOffAllLED();
-	if (statelight>>3&0x0001)
-	{
-		TurnOnOneLED(4);
-	}
-	if (statelight>>2&0x0001)
-	{
-		TurnOnOneLED(3);
-	}
-	if (statelight>>1&0x0001)
-	{
-		TurnOnOneLED(2);
-	}
-	if (statelight&0x0001)
-	{
-		TurnOnOneLED(1);
-	}
-}
-
-int buttonset=0;
-
-int outbuttoncheck() // 외부 버튼 눌림 체크
-{
-
-	if(*(volatile unsigned int *)(0x40020410U)&0x00000010U)
-  	{
-  		return 1;
-  	}
-  else
-  {
-  	return 0;
-  }
-}
-
-void changeBlueOne(int how) // 횡단보도의 깜빡임 제어
-{
-	if (how==1)
-	{
-		*(volatile unsigned int*)(0x40020000U) |= 0x00000010U;
-				*(volatile unsigned int*)(0x40020008U) |= 0x00000030U;
-				*(volatile unsigned int*)(0x4002000CU) |= 0X00000010U;
-				*(volatile unsigned int*)(0x40020018U) |= 0X00040000U;
-	}
-	else if(how==-1)
-	{
-		*(volatile unsigned int*)(0x40020000U) |= 0x00000010U;
-				*(volatile unsigned int*)(0x40020008U) |= 0x00000030U;
-				*(volatile unsigned int*)(0x4002000CU) |= 0X00000010U;
-				*(volatile unsigned int*)(0x40020018U) |= 0X00000004U;
-	}
-}
-
-void changeBlueTwo(int how)
-{
-	if (how==1)
-	{
-		*(volatile unsigned int*)(0x40020000U) |= 0x00010000U;
-				*(volatile unsigned int*)(0x40020008U) |= 0x00030000U;
-				*(volatile unsigned int*)(0x4002000CU) |= 0X0001000U;
-				*(volatile unsigned int*)(0x40020018U) |= 0X01000000U;
-	}
-	else if(how==-1)
-	{
-		*(volatile unsigned int*)(0x40020000U) |= 0x00010000U;
-				*(volatile unsigned int*)(0x40020008U) |= 0x00030000U;
-				*(volatile unsigned int*)(0x4002000CU) |= 0X0001000U;
-				*(volatile unsigned int*)(0x40020018U) |= 0X00000100U;
-	}
-}
-
-int outbuttonset=0;
-int timer=7;
-
-
-int skiptime=0;
-int mytime=0;
-
-void myproject(int delay,int state) // 메인프로그램
-{
-
-	int n=delay*1200000; //기본딜레이
-
-	int changeblueone=1;
-	int changebluetwo=1;
-
-	changeBlueOne(1);
-	changeBlueTwo(1);
-
-
-	if(state==1) // state가 1일때 딜레이
-	{
-		n=delay*1000000;
-	}
-
-	mytime=0;
-
-	while(n--)
-	{
-
-		mytime++;
-		if(mytime>100000)
-		{
-			skiptime=0;
-		}
-
-		if(n%1000000==0&&state==1)
-		{
-			resetseg();
-			timer--;
-		}
-
-		if(n>6800000)
-		{
-			timer=7;
-		}
-
-		if(n%200000==0&&state==5&&n<2400000)
-		{
-			changeblueone*=-1;
-			changeBlueOne(changeblueone);
-		}
-
-		if(n%200000==0&&state==1&&n<2000000)
-		{
-				changebluetwo*=-1;
-				changeBlueTwo(changebluetwo);
-		}
-
-		if(outbuttonset==1)
-		{
-			if(outbuttoncheck()==0)
-			{
-				outbuttonset=0;
-				skiptime=1;
-				break;
-			}
-		}
-
-		if(outbuttoncheck()&&skiptime==0)
-		{
-			outbuttonset=1;
-		}
-		else
-		{
-			outbuttonset=0;
-		}
-
-
-
-		if(buttonset==1&&buttoncheck()==0)
-		{
-			buttonset=0;
-			statelight=0;
-			TurnOffAllLED();
-		}
-		if (buttoncheck()==1)
-		{
-			buttonset=1;
-		}
-
-
-
-		if(state==1)
-		{
-
-			setseg(timer);
-			state1();
-		}
-		else if(state==2)
-		{
-			resetseg();
-			state2();
-		}
-		else if(state==3)
-		{
-			state3();
-		}
-		else if(state==4)
-		{
-			state4();
-		}
-		else if(state==5)
-		{
-			state5();
-		}
-		else if(state==6)
-		{
-			state6();
-		}
-		else if(state==7)
-		{
-			state7();
-		}
-		else if(state==8)
-		{
-			state8();
-		}
-
-	}
-}
-
-void MyApp()
-{
-	*(volatile unsigned int*)(0x40023830U) |= 0x00000002U;
-	*(volatile unsigned int*)(0x40023830U) |= 0x00000001U;
-	*(volatile unsigned int*)(0x40023830U) |= 0x00000020U;
-	*(volatile unsigned int*)(0x40023830U) |= 0x00000004U;
-	*(volatile unsigned int*)(0x40023830U) |= 0x00000040U;
-
-	*(volatile unsigned int*)(0x40020400U) &= !(0x00000300U);
-	*(volatile unsigned int*)(0x40020408U) &= !(0x00000300U);
-	*(volatile unsigned int*)(0x4002040CU) &= !(0x00000300U);
-
-	settingsegment();
-	resetseg();
-	*(volatile unsigned int*)(0x40020800U) |= 0x00000010U;
-			*(volatile unsigned int*)(0x40020808U) |= 0x00000030U;
-			*(volatile unsigned int*)(0x4002080CU) |= 0X00000010U;
-
-
-	int howdelay=0;
-	while(1){
-
-
-		stateled();
-		if(state%2==1)
-		{
-			howdelay=7;
-		}
-		else
-		{
-			howdelay=2;
-		}
-
-		myproject(howdelay,state);
-
-		state++;
-
-
-		if(state==9)
-		{
-			statelight++;
-			state=1;
-		}
-
-	}
-}
-
